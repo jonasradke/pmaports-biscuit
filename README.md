@@ -148,6 +148,7 @@ the ambient ring effects. [PROVENANCE.md](PROVENANCE.md) lists them.
 | `tools/` | Developer tools; see [tools/README.md](tools/README.md). `tools/ci/` builds and signs a release |
 | `.github/workflows/build.yml` | The GitHub Actions build: packages on every push, a full release on a `v*-jr` tag |
 | `docs/HARDWARE.md` | What is inside the Echo and how each part is supported |
+| `docs/VOICE.md` | Voice assistant turn-taking: pre-roll, follow-ups and barge-in |
 
 The kernel is also published as a git tree:
 [`liamtw22/linux-mtk`](https://github.com/liamtw22/linux-mtk/tree/biscuit-r243),

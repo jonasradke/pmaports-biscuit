@@ -100,6 +100,12 @@ command="/usr/bin/biscuit-voice-assistant-wait.sh"
 # Stock opens the command stream while its wake acknowledgement is playing.
 # Our processed chain contains the local playback reference and AEC, so do the
 # same instead of dropping the beginning of commands spoken after "Alexa".
+#
+# --wake-preroll-seconds sends the audio from just before and at the moment the
+# wake word is detected, which was otherwise dropped and clipped the first word
+# of a command spoken straight after "Alexa". 0.2 s is three 64 ms blocks; more
+# starts to include the end of "Alexa" itself. VA_WAKE_PREROLL overrides it.
+#
 # The TFLite runtime for the wake-word models is an aarch64 MUSL build that
 # lives inside pymicro_wakeword; libtensorflowlite_c.so needs
 # libtensorflow-lite.so beside it and carries no RPATH, so without this the
@@ -108,7 +114,7 @@ command="/usr/bin/biscuit-voice-assistant-wait.sh"
 # /etc/ld-musl-aarch64.path so nothing else on the system sees these.
 _LVA_TFLITE=/usr/lib/biscuit-tflite:/usr/lib/linux-voice-assistant/lib/python3.14/site-packages/pymicro_wakeword/lib
 
-command_args="${VA_IFACE} /usr/bin/env LD_LIBRARY_PATH=${_LVA_TFLITE} XDG_RUNTIME_DIR=/run/pipewire PULSE_RUNTIME_PATH=/run/pipewire/pulse ${VA_HOME}/bin/python -m linux_voice_assistant --name '${VA_NAME}' --audio-input-command /usr/bin/biscuit-mic-direct.sh --audio-output-device pulse/biscuit_speaker --music-output-device pulse/biscuit_speaker --wake-model ${WAKE_MODEL} --port ${VA_PORT} --network-interface ${VA_IFACE} --preferences-file /opt/persist/voice-assistant-prefs.json --processed-mic-profile biscuit-stock-afe-r106-direct --wake-input-agc --listen-during-wake-sound ${VA_SOUNDS}"
+command_args="${VA_IFACE} /usr/bin/env LD_LIBRARY_PATH=${_LVA_TFLITE} XDG_RUNTIME_DIR=/run/pipewire PULSE_RUNTIME_PATH=/run/pipewire/pulse ${VA_HOME}/bin/python -m linux_voice_assistant --name '${VA_NAME}' --audio-input-command /usr/bin/biscuit-mic-direct.sh --audio-output-device pulse/biscuit_speaker --music-output-device pulse/biscuit_speaker --wake-model ${WAKE_MODEL} --port ${VA_PORT} --network-interface ${VA_IFACE} --preferences-file /opt/persist/voice-assistant-prefs.json --processed-mic-profile biscuit-stock-afe-r106-direct --wake-input-agc --listen-during-wake-sound --wake-preroll-seconds ${VA_WAKE_PREROLL:-0.2} ${VA_SOUNDS}"
 supervisor="supervise-daemon"
 # Respawn forever. The command is a low-cost network wait wrapper until wlan0
 # has an IPv4 address, then it execs LVA. If connectivity is later lost and

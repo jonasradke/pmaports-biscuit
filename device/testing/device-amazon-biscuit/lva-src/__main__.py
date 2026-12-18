@@ -11,7 +11,7 @@
 # Changes: device start-up and options: the wake-input AGC, command-based
 #   microphone capture and the processed microphone profile; the peripheral API
 #   moved from a TCP listener to a root-only Unix socket; device build
-#   reporting; qualification instrumentation.
+#   reporting; qualification instrumentation; the wake pre-roll option.
 from . import qualification_v1 as _qualification_v1
 import argparse
 import asyncio
@@ -308,6 +308,15 @@ async def main() -> None:
         default=2.0,
         type=float,
         help="Seconds before wake word can be activated again",
+    )
+    parser.add_argument(
+        "--wake-preroll-seconds",
+        type=float,
+        default=0.0,
+        help="Seconds of audio from just before (and including) the wake word "
+        "detection to send ahead of the live stream, so a command spoken "
+        "straight after the wake word is not clipped. Rounded to whole input "
+        "blocks, at most 1.0 (default: 0, off)",
     )
     parser.add_argument(
         "--continue-conversation-delay",
@@ -714,6 +723,8 @@ async def main() -> None:
 
     # Not a ServerState field: models.py comes from the venv tarball.
     state.device_build = build
+    # Likewise: read by VoiceSatelliteProtocol._send_wake_preroll().
+    state.wake_preroll_seconds = max(0.0, args.wake_preroll_seconds)
 
     if args.wake_input_agc:
         _LOGGER.info(

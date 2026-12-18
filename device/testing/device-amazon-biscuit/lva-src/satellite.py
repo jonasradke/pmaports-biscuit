@@ -8,7 +8,8 @@
 # Changed by liamtw22 and contributors, 2026, for the Amazon Echo Dot
 # (2nd gen) postmarketOS port. The upstream copyright is unchanged.
 # Changes: registration of the peripheral entities, timer ring ownership and
-#   re-display, ducking, and qualification instrumentation.
+#   re-display, ducking, qualification instrumentation, and wake pre-roll
+#   (the command audio just before and at the wake word is sent, not dropped).
 """Voice satellite protocol."""
 
 from . import qualification_v1 as _qualification_v1
@@ -20,9 +21,10 @@ import shutil
 import threading
 import time
 import zlib
+from collections import deque
 from collections.abc import Iterable
 from functools import partial
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse, urlunparse
 from urllib.request import urlopen
 
@@ -426,6 +428,10 @@ class VoiceSatelliteProtocol(APIServer):
 
         _qualification_v1.satellite_created(self)
         self._is_streaming_audio = False
+        # Command audio seen while not streaming, newest last; see
+        # handle_audio() and _send_wake_preroll().
+        self._preroll: Deque[Tuple[bytes, Optional[bytes]]] = deque()
+        self._preroll_bytes = 0
         self._tts_url: Optional[str] = None
         self._tts_played = False
         self._continue_conversation = False
@@ -1211,14 +1217,81 @@ class VoiceSatelliteProtocol(APIServer):
     # Audio streaming
     # ------------------------------------------------------------------
 
-    # handle_audio â€” both channels in ONE message
-    def handle_audio(self, audio_chunk: bytes, audio_chunk_2: Optional[bytes] = None) -> None:
-        if not self._is_streaming_audio or self.state.muted:
-            return
+    # ------------------------------------------------------------------
+    # BISCUIT: wake pre-roll
+    # ------------------------------------------------------------------
+    #
+    # process_audio() hands each block to handle_audio() BEFORE testing it for
+    # the wake word, so the block microWakeWord fires on - and with it the
+    # start of a command spoken straight after "Alexa" - arrived while nothing
+    # was streaming and was dropped. Speech-to-text then heard "...rn off the
+    # light". While idle the newest blocks are now kept, and when a wake word
+    # opens the stream the last wake_preroll_seconds of them are sent first,
+    # in order, right after the VoiceAssistantRequest. Home Assistant queues
+    # the audio of a run in arrival order with no timestamps, so this reads to
+    # it as if the stream had opened that much earlier.
+    #
+    # Too much pre-roll sends the end of "Alexa" too, which speech-to-text
+    # transcribes and intents then fail to match; too little still clips.
+    # The window is measured back from the END of the detection block.
+    #
+    # Single-threaded by construction: handle_audio(), wakeup() and so
+    # _start_audio_streaming() all run on the audio thread, one block at a
+    # time, so the buffer needs no lock and the replayed blocks cannot
+    # interleave with live ones.
+    PREROLL_KEEP_S = 1.0  # kept while idle; the replayed window is capped to it
+
+    def _preroll_seconds(self) -> float:
+        return max(0.0, min(float(getattr(self.state, "wake_preroll_seconds", 0.0) or 0.0), self.PREROLL_KEEP_S))
+
+    def _clear_preroll(self) -> None:
+        self._preroll.clear()
+        self._preroll_bytes = 0
+
+    def _send_audio(self, audio_chunk: bytes, audio_chunk_2: Optional[bytes]) -> None:
         if _HAS_AUDIO_DATA2 and audio_chunk_2 is not None:
             self.send_messages([VoiceAssistantAudio(data=audio_chunk, data2=audio_chunk_2)])
         else:
             self.send_messages([VoiceAssistantAudio(data=audio_chunk)])
+
+    def _send_wake_preroll(self) -> None:
+        """Send the newest wake_preroll_seconds of idle audio, oldest first."""
+        want = int(self._preroll_seconds() * 16000) * 2  # S16LE mono at 16 kHz
+        blocks: List[Tuple[bytes, Optional[bytes]]] = []
+        have = 0
+        # Whole blocks, to the nearest one: cutting a block would put a
+        # discontinuity into the audio. At 64 ms blocks, 0.2 s sends three.
+        while self._preroll and have + len(self._preroll[-1][0]) // 2 < want:
+            block = self._preroll.pop()
+            blocks.append(block)
+            have += len(block[0])
+        self._clear_preroll()
+        if not blocks:
+            return
+        blocks.reverse()
+        _LOGGER.debug("Sending %d ms of wake pre-roll (%d blocks)", have // 32, len(blocks))
+        for audio_chunk, audio_chunk_2 in blocks:
+            self._send_audio(audio_chunk, audio_chunk_2)
+
+    # handle_audio â€” both channels in ONE message
+    def handle_audio(self, audio_chunk: bytes, audio_chunk_2: Optional[bytes] = None) -> None:
+        if self.state.muted:
+            if self._preroll:
+                self._clear_preroll()
+            return
+        if not self._is_streaming_audio:
+            if self._preroll_seconds() > 0.0:
+                self._preroll.append((audio_chunk, audio_chunk_2))
+                self._preroll_bytes += len(audio_chunk)
+                limit = int(self.PREROLL_KEEP_S * 16000) * 2
+                while self._preroll and self._preroll_bytes - len(self._preroll[0][0]) >= limit:
+                    self._preroll_bytes -= len(self._preroll.popleft()[0])
+            return
+        if self._preroll:
+            # Streaming started some other way (button, continued
+            # conversation): what was kept is stale by the time it next counts.
+            self._clear_preroll()
+        self._send_audio(audio_chunk, audio_chunk_2)
 
     # ------------------------------------------------------------------
     # Wake word / stop
@@ -1260,6 +1333,8 @@ class VoiceSatelliteProtocol(APIServer):
             wake_word_phrase,
         )
         self.send_messages([VoiceAssistantRequest(start=True, wake_word_phrase=wake_word_phrase)])
+        # The request first, so Home Assistant has a run to put the audio in.
+        self._send_wake_preroll()
         self._is_streaming_audio = True
         self._emit(LVAEvent.LISTENING)
 
