@@ -316,7 +316,7 @@ async def main() -> None:
         help="Seconds of audio from just before (and including) the wake word "
         "detection to send ahead of the live stream, so a command spoken "
         "straight after the wake word is not clipped. Rounded to whole input "
-        "blocks, at most 1.0 (default: 0, off)",
+        "blocks, at most 1.0. Needs --listen-during-wake-sound (default: 0, off)",
     )
     parser.add_argument(
         "--continue-conversation-delay",

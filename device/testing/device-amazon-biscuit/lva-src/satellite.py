@@ -432,6 +432,7 @@ class VoiceSatelliteProtocol(APIServer):
         # handle_audio() and _send_wake_preroll().
         self._preroll: Deque[Tuple[bytes, Optional[bytes]]] = deque()
         self._preroll_bytes = 0
+        self._preroll_at = 0.0  # monotonic time of the newest kept block
         self._tts_url: Optional[str] = None
         self._tts_played = False
         self._continue_conversation = False
@@ -1240,6 +1241,11 @@ class VoiceSatelliteProtocol(APIServer):
     # time, so the buffer needs no lock and the replayed blocks cannot
     # interleave with live ones.
     PREROLL_KEEP_S = 1.0  # kept while idle; the replayed window is capped to it
+    PREROLL_GAP_S = 0.5  # blocks arrive every 64 ms; a longer gap breaks the run
+    #
+    # Only the --listen-during-wake-sound path replays: without it the stream
+    # opens after the chime, and the audio before the wake word would be
+    # spliced onto audio from after it.
 
     def _preroll_seconds(self) -> float:
         return max(0.0, min(float(getattr(self.state, "wake_preroll_seconds", 0.0) or 0.0), self.PREROLL_KEEP_S))
@@ -1256,6 +1262,11 @@ class VoiceSatelliteProtocol(APIServer):
 
     def _send_wake_preroll(self) -> None:
         """Send the newest wake_preroll_seconds of idle audio, oldest first."""
+        if self.state.muted:
+            # Mute arrives on the event loop and can land between wakeup()'s
+            # check and here; nothing heard before it may leave the device.
+            self._clear_preroll()
+            return
         want = int(self._preroll_seconds() * 16000) * 2  # S16LE mono at 16 kHz
         blocks: List[Tuple[bytes, Optional[bytes]]] = []
         have = 0
@@ -1281,6 +1292,13 @@ class VoiceSatelliteProtocol(APIServer):
             return
         if not self._is_streaming_audio:
             if self._preroll_seconds() > 0.0:
+                now = time.monotonic()
+                if self._preroll and now - self._preroll_at > self.PREROLL_GAP_S:
+                    # A gap in what this satellite saw - another connection
+                    # was current, or capture stalled - so what is kept is not
+                    # contiguous with this block. Replaying it would splice.
+                    self._clear_preroll()
+                self._preroll_at = now
                 self._preroll.append((audio_chunk, audio_chunk_2))
                 self._preroll_bytes += len(audio_chunk)
                 limit = int(self.PREROLL_KEEP_S * 16000) * 2
